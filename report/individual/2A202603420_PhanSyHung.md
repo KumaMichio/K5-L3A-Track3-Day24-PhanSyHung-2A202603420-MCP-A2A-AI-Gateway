@@ -193,5 +193,56 @@ Bài là **mô phỏng**. Với mỗi phần, nêu một hệ quả cụ thể c
   định trong `workflow.py` khi coach hỏi.
 - **Tài liệu**: `README.md`, `docs/GUIDE.md` (11 loại vấn đề, luật bàn giao theo giờ, ngày lịch,
   đơn `unavailable`), `docs/resilience.md`, `docs/mock-server.md`, `RUBRIC.md`, `RULES.md`,
-  schema `contracts/schemas/l3a-output-v2.schema.json`, và nội dung `get_policy` của 5 topic.
+  schema `contracts/schemas/l3a-output-v2.schema.json`, và nội dung `get_policy` của 5 topic;
+  cho bonus: `docs/advanced/01-mcp-apps.md`, `docs/advanced/02-ag-ui.md`, đặc tả ext-apps
+  (<https://github.com/modelcontextprotocol/ext-apps>, dùng `examples/basic-host` làm host demo).
 - **Người đã trao đổi**: không trao đổi với học viên khác.
+
+## 6. Bonus
+
+Code trong [`advanced/`](../../advanced/README.md), cách chạy và trả lời câu hỏi thảo luận ở
+`advanced/README.md`. `pytest -q advanced`: 18 test PASS (11 MCP Apps + 7 AG-UI). Cả hai bài
+không sửa `solve_case`, `outputs/` hay `traces/trace.jsonl`.
+
+### 6.1 MCP Apps: `case-review` (`advanced/mcp_apps/`)
+
+- Tool `review_case(case_id)` gắn `_meta.ui.resourceUri = ui://case-review/review.html`; resource
+  trả MIME `text/html;profile=mcp-app`. `structuredContent` gồm assessment, refund và
+  `refund_lines`, `responsible_parties`, `data_conflicts`, timeline trace, và mỗi `evidence_ref`
+  kèm agent đã `tool_result_consumed` nó (hoặc "không liên kết"). Vẫn trả `content` dạng text.
+- `flag_case` có `visibility=["app"]`, ghi `review/flags.jsonl`, idempotent: 2 lần cùng
+  `(case_id, reason_code)` chỉ có 1 dòng, kể cả 5 lời gọi đồng thời (có `asyncio.Lock`).
+  `list_cases` và `list_flagged` cho model.
+- `case_id` như `../secrets` bị từ chối (5 dạng path traversal được test); `reason_code` theo
+  `^[A-Z][A-Z0-9_]{2,79}$`.
+- Test: client in-process `from mcp import Client`, gồm `list_tools` có `_meta.ui`, `read_resource`
+  đúng MIME, phát hiện ref không liên kết, path traversal, idempotent, không đổi `outputs/`.
+- Demo trong host **`examples/basic-host` của repo ext-apps** (host chính thức, iframe sandbox 2
+  lớp): duyệt 3 case `L3A_MOCK_007` (`insufficient_evidence`), `L3A_MOCK_021` (có
+  `data_conflicts`), `L3A_MOCK_005` (case không chắc ở mục 3.3) và đánh dấu `L3A_MOCK_005` là
+  `NEEDS_HUMAN_APPROVAL` từ trong UI (View → Host `tools/call` → server). Kết quả:
+  `review/flags.jsonl` có đúng 1 dòng. Ở cả 3 case, số ref "không liên kết" là 0.
+
+![case-review trong basic-host: L3A_MOCK_021, xung đột delivery_date](../../advanced/mcp_apps/screenshots/mcp-apps-2-L3A_MOCK_021.png)
+
+![case-review trong basic-host: L3A_MOCK_005 đã đánh dấu NEEDS_HUMAN_APPROVAL](../../advanced/mcp_apps/screenshots/mcp-apps-3-L3A_MOCK_005.png)
+
+### 6.2 AG-UI: điều tra theo thời gian thực (`advanced/agui/`)
+
+- Backend Starlette `POST /agent` (SSE qua `ag_ui.encoder.EventEncoder`). `solve_case` thật chạy
+  với `ObservingGateway` (mỗi lời gọi MCP thành `TOOL_CALL_START/ARGS/END/RESULT`, kết quả chỉ là
+  `{evidence_ref, domain, found, attempts}`) và `ObservingTrace` (`task_assigned`/`handoff` thành
+  `STEP_STARTED`/`STEP_FINISHED`; mỗi event thành `STATE_DELTA add /timeline/-`). Trace demo ghi
+  vào `traces/agui-trace.jsonl`.
+- Frontend `index.html` không framework: tự parse SSE từ `fetch` và tự áp JSON Patch. Chat trả lời
+  chỉ từ output của thread, qua `llm_gateway` với rule fallback.
+- Test (7): thứ tự event đúng mọi quy tắc (một tool lỗi 503 rồi retry, thấy `attempts = 2`);
+  `STATE_SNAPSHOT` + mọi `STATE_DELTA` cho `status = "done"`, đúng `output.case_id`, timeline có
+  đủ 5 loại event bắt buộc; câu hỏi tiếp trong cùng `threadId` được trả lời từ output (56,47 BRL,
+  `platform`, ref), thread khác không thấy; solver ném `NotImplementedError` / `RuntimeError` thì
+  kết thúc bằng `RUN_ERROR`.
+- Demo với `mock-server --fault-rate 0.05`: `L3A_MOCK_013` có `get_order` bị lỗi 503 một lần, UI
+  hiện `2 (retry ×1)`, `requests = 4`, `server_calls = 5`, `retries = 1`, vẫn hoàn tất
+  `duplicate_charge` hoàn 126,33 BRL. Sau đó hỏi 3 câu trong chat.
+
+![AG-UI: timeline, tool call bị retry, chat](../../advanced/agui/screenshots/agui-chat.png)

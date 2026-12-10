@@ -44,3 +44,6 @@ Thumbs.db
 # Instructor-only material (answer logic, expected outcomes, reference solutions).
 # Keep it in a private repo; never publish it with the student starter.
 instructor/
+
+# Human review flags written by the MCP Apps bonus (advanced/mcp_apps)
+review/

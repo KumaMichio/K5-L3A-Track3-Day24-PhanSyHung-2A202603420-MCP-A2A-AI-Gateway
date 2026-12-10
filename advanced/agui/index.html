@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AG-UI · Day 24 investigation</title>
+<style>
+  :root { --ink:#1f2933; --muted:#667085; --line:#e4e7ec; --soft:#f6f7f9; --accent:#2e548a;
+          --ok:#2f8f5b; --warn:#b54708; --bad:#b42318; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; color:var(--ink);
+         background:var(--soft); height:100vh; display:flex; flex-direction:column; }
+  header { padding:10px 16px; background:#fff; border-bottom:1px solid var(--line);
+           display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  header h1 { font-size:16px; margin:0 12px 0 0; }
+  select, input, button { font:inherit; padding:5px 9px; border:1px solid var(--line); border-radius:6px; }
+  button { background:var(--accent); color:#fff; border-color:var(--accent); cursor:pointer; }
+  button:disabled { opacity:.5; cursor:default; }
+  .pill { padding:2px 9px; border-radius:999px; font-size:12px; border:1px solid var(--line); background:#fff; }
+  .pill.running { color:var(--warn); border-color:#fedf89; background:#fffaeb; }
+  .pill.done { color:var(--ok); border-color:#abefc6; background:#ecfdf3; }
+  .pill.error { color:var(--bad); border-color:#fecdca; background:#fef3f2; }
+  main { flex:1; display:grid; grid-template-columns: 1.5fr 1fr; gap:12px; padding:12px; min-height:0; }
+  section { background:#fff; border:1px solid var(--line); border-radius:10px; padding:12px 14px;
+            overflow:auto; min-height:0; display:flex; flex-direction:column; }
+  h2 { font-size:12px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); margin:10px 0 6px; }
+  h2:first-child { margin-top:0; }
+  .stats { display:flex; gap:8px; flex-wrap:wrap; }
+  .stat { border:1px solid var(--line); border-radius:8px; padding:4px 10px; font-size:12px; color:var(--muted); }
+  .stat b { color:var(--ink); font-size:15px; margin-left:4px; font-variant-numeric:tabular-nums; }
+  table { width:100%; border-collapse:collapse; font-size:12.5px; }
+  th, td { text-align:left; padding:4px 6px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-weight:500; }
+  code, .mono { font:12px ui-monospace,Consolas,monospace; }
+  .retry { color:var(--warn); font-weight:600; }
+  .fail { color:var(--bad); font-weight:600; }
+  .okc { color:var(--ok); }
+  #steps span { display:inline-block; margin:2px 4px 2px 0; padding:1px 8px; border-radius:999px;
+                font-size:12px; border:1px solid var(--line); }
+  #steps span.open { border-color:#fedf89; background:#fffaeb; }
+  #steps span.closed { border-color:#abefc6; background:#ecfdf3; }
+  #output { white-space:pre-wrap; font:12px ui-monospace,Consolas,monospace; background:var(--soft);
+            padding:8px; border-radius:6px; max-height:220px; overflow:auto; }
+  #chat { flex:1; overflow:auto; display:flex; flex-direction:column; gap:8px; padding-bottom:8px; }
+  .msg { padding:8px 10px; border-radius:10px; max-width:92%; white-space:pre-wrap; word-break:break-word; }
+  .msg.user { align-self:flex-end; background:var(--accent); color:#fff; }
+  .msg.assistant { align-self:flex-start; background:var(--soft); border:1px solid var(--line); }
+  .msg.error { align-self:flex-start; background:#fef3f2; color:var(--bad); border:1px solid #fecdca; }
+  form { display:flex; gap:8px; }
+  form input { flex:1; }
+</style>
+</head>
+<body>
+<header>
+  <h1>AG-UI · điều tra khiếu nại</h1>
+  <select id="caseSelect" aria-label="case_id"></select>
+  <button id="runBtn">Điều tra</button>
+  <span id="status" class="pill">idle</span>
+  <span id="runInfo" class="mono" style="color:var(--muted)"></span>
+</header>
+<main>
+  <section>
+    <h2>Tiến trình</h2>
+    <div class="stats">
+      <div class="stat">requests<b id="sReq">0</b></div>
+      <div class="stat">server_calls<b id="sCalls">0</b></div>
+      <div class="stat">retries<b id="sRetry">0</b></div>
+      <div class="stat">trace events<b id="sEvents">0</b></div>
+    </div>
+    <h2>Agent steps</h2>
+    <div id="steps"></div>
+    <h2>MCP tool calls</h2>
+    <table><thead><tr><th>#</th><th>Tool</th><th>Args</th><th>Attempts</th><th>Result</th></tr></thead>
+      <tbody id="tools"></tbody></table>
+    <h2>Timeline (trace)</h2>
+    <table><thead><tr><th>Time</th><th>Event</th><th>Actor</th><th>Target / tool</th><th>Decision</th></tr></thead>
+      <tbody id="timeline"></tbody></table>
+    <h2>Output</h2>
+    <div id="output">–</div>
+  </section>
+  <section>
+    <h2>Chat</h2>
+    <div id="chat"></div>
+    <form id="chatForm">
+      <input id="question" placeholder="Hoàn bao nhiêu? Ai chịu trách nhiệm? Bằng chứng nào?" autocomplete="off">
+      <button id="askBtn" type="submit">Gửi</button>
+    </form>
+  </section>
+</main>
+<script>
+(() => {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const threadId = "thread_" + crypto.randomUUID();
+  let state = { status: "idle", timeline: [], tool_calls: [], stats: {}, output: null };
+  const toolArgs = new Map();       // toolCallId -> args text
+  const toolRows = new Map();       // toolCallId -> <tr>
+  const messages = new Map();       // messageId -> bubble element
+  const steps = new Map();          // stepName -> <span>
+  let busy = false;
+
+  // ---------- JSON Patch (add / replace / remove) ----------
+  function applyPatch(doc, ops) {
+    for (const op of ops) {
+      const parts = op.path.replace(/^\//, "").split("/").map((p) => p.replace(/~1/g, "/").replace(/~0/g, "~"));
+      const last = parts.pop();
+      let target = doc;
+      for (const key of parts) target = Array.isArray(target) ? target[Number(key)] : target[key];
+      if (op.op === "add" && Array.isArray(target)) {
+        last === "-" ? target.push(op.value) : target.splice(Number(last), 0, op.value);
+      } else if (op.op === "add" || op.op === "replace") {
+        Array.isArray(target) ? (target[Number(last)] = op.value) : (target[last] = op.value);
+      } else if (op.op === "remove") {
+        Array.isArray(target) ? target.splice(Number(last), 1) : delete target[last];
+      }
+    }
+    return doc;
+  }
+
+  // ---------- rendering (textContent only) ----------
+  function td(tr, text, cls) {
+    const el = document.createElement("td");
+    el.textContent = text == null ? "–" : String(text);
+    if (cls) el.className = cls;
+    tr.appendChild(el);
+    return el;
+  }
+  function setStatus(text, cls) { $("status").textContent = text; $("status").className = "pill " + (cls || ""); }
+  function renderState() {
+    const s = state.stats || {};
+    $("sReq").textContent = s.requests ?? 0;
+    $("sCalls").textContent = s.server_calls ?? 0;
+    $("sRetry").textContent = s.retries ?? 0;
+    $("sEvents").textContent = (state.timeline || []).length;
+    const tbody = $("timeline");
+    while (tbody.children.length < (state.timeline || []).length) {
+      const t = state.timeline[tbody.children.length];
+      const tr = document.createElement("tr");
+      td(tr, (t.occurred_at || "").slice(11, 23), "mono");
+      td(tr, t.event_type); td(tr, t.actor); td(tr, t.tool_name || t.target); td(tr, t.decision_code, "mono");
+      tbody.appendChild(tr);
+    }
+    if (state.output) {
+      const o = state.output, a = o.assessment, f = o.financial_resolution;
+      $("output").textContent =
+        `${o.case_id}: ${a.primary_issue} / ${a.case_status} (confidence ${a.confidence})\n` +
+        `refund ${Number(f.recommended_refund_brl).toFixed(2)} BRL: ` +
+        (f.refund_lines.map((l) => `${l.reason_code} ${l.amount_brl} → ${l.entity_id}`).join("; ") || "none") + "\n" +
+        `responsible: ${o.root_cause_analysis.responsible_parties.map((p) => p.party_type + (p.party_id ? ":" + p.party_id : "")).join(", ") || "none"}\n` +
+        `conflicts: ${o.data_conflicts.map((c) => c.field + "→" + c.selected_source).join(", ") || "none"}\n` +
+        `evidence_refs (${o.evidence_refs.length}):\n  ` + o.evidence_refs.join("\n  ");
+    }
+  }
+  function bubble(role, text) {
+    const div = document.createElement("div");
+    div.className = "msg " + role;
+    div.textContent = text;
+    $("chat").appendChild(div);
+    $("chat").scrollTop = $("chat").scrollHeight;
+    return div;
+  }
+
+  // ---------- AG-UI event handling ----------
+  function onEvent(e) {
+    switch (e.type) {
+      case "RUN_STARTED": $("runInfo").textContent = e.runId; break;
+      case "STATE_SNAPSHOT":
+        state = structuredClone(e.snapshot);
+        $("timeline").replaceChildren(); $("tools").replaceChildren(); $("steps").replaceChildren();
+        toolRows.clear(); toolArgs.clear(); steps.clear(); $("output").textContent = "–";
+        setStatus("running", "running"); renderState(); break;
+      case "STATE_DELTA":
+        state = applyPatch(state, e.delta);
+        if (state.status === "done") setStatus("done", "done");
+        renderState(); break;
+      case "STEP_STARTED": {
+        const span = document.createElement("span");
+        span.textContent = "▶ " + e.stepName; span.className = "open";
+        $("steps").appendChild(span); steps.set(e.stepName, span); break;
+      }
+      case "STEP_FINISHED": {
+        const span = steps.get(e.stepName);
+        if (span) { span.textContent = "✓ " + e.stepName; span.className = "closed"; steps.delete(e.stepName); }
+        break;
+      }
+      case "TOOL_CALL_START": {
+        const tr = document.createElement("tr");
+        td(tr, toolRows.size + 1); td(tr, e.toolCallName, "mono"); td(tr, "", "mono"); td(tr, "…"); td(tr, "calling…");
+        $("tools").appendChild(tr); toolRows.set(e.toolCallId, tr); toolArgs.set(e.toolCallId, ""); break;
+      }
+      case "TOOL_CALL_ARGS": {
+        toolArgs.set(e.toolCallId, (toolArgs.get(e.toolCallId) || "") + e.delta);
+        const tr = toolRows.get(e.toolCallId);
+        if (tr) {
+          let shown = toolArgs.get(e.toolCallId);
+          try { const a = JSON.parse(shown); delete a.case_id; shown = Object.values(a).map((v) => String(v).slice(0, 12) + (String(v).length > 12 ? "…" : "")).join(", "); } catch (_) {}
+          tr.children[2].textContent = shown;
+        }
+        break;
+      }
+      case "TOOL_CALL_RESULT": {
+        const tr = toolRows.get(e.toolCallId);
+        let r = {};
+        try { r = JSON.parse(e.content); } catch (_) {}
+        if (tr) {
+          tr.children[3].textContent = r.attempts > 1 ? `${r.attempts} (retry ×${r.attempts - 1})` : String(r.attempts ?? 1);
+          tr.children[3].className = r.attempts > 1 ? "retry" : "";
+          tr.children[4].textContent = r.error ? "FAILED: " + r.error
+            : `${r.domain} ${r.found ? "found" : "found=false"} · ${String(r.evidence_ref).slice(0, 16)}…`;
+          tr.children[4].className = r.error ? "fail" : "okc";
+        }
+        break;
+      }
+      case "TEXT_MESSAGE_START": messages.set(e.messageId, bubble("assistant", "")); break;
+      case "TEXT_MESSAGE_CONTENT": { const b = messages.get(e.messageId); if (b) b.textContent += e.delta; break; }
+      case "TEXT_MESSAGE_END": messages.delete(e.messageId); break;
+      case "RUN_FINISHED": if (state.status !== "done" && state.status !== "idle") setStatus("done", "done"); break;
+      case "RUN_ERROR": setStatus("error", "error"); bubble("error", "RUN_ERROR: " + e.message); break;
+    }
+  }
+
+  // ---------- SSE over fetch (ReadableStream) ----------
+  async function runAgent(body) {
+    busy = true; $("runBtn").disabled = true; $("askBtn").disabled = true;
+    try {
+      const resp = await fetch("/agent", { method: "POST", headers: { "Content-Type": "application/json",
+        "Accept": "text/event-stream" }, body: JSON.stringify(body) });
+      if (!resp.ok || !resp.body) throw new Error("HTTP " + resp.status);
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let cut;
+        while ((cut = buffer.indexOf("\n\n")) >= 0) {
+          const frame = buffer.slice(0, cut); buffer = buffer.slice(cut + 2);
+          const data = frame.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trimStart()).join("\n");
+          if (data) onEvent(JSON.parse(data));
+        }
+      }
+    } catch (err) {
+      setStatus("error", "error"); bubble("error", String(err));
+    } finally {
+      busy = false; $("runBtn").disabled = false; $("askBtn").disabled = false;
+    }
+  }
+  function input(extra) {
+    return { threadId, runId: "run_" + crypto.randomUUID(), state: {}, tools: [], context: [], messages: [], ...extra };
+  }
+
+  $("runBtn").addEventListener("click", () => {
+    if (busy) return;
+    const caseId = $("caseSelect").value;
+    setStatus("starting", "running");
+    bubble("user", "Điều tra " + caseId);
+    runAgent(input({ forwardedProps: { case_id: caseId } }));
+  });
+  $("chatForm").addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const q = $("question").value.trim();
+    if (!q || busy) return;
+    $("question").value = "";
+    bubble("user", q);
+    runAgent(input({ messages: [{ id: "m_" + crypto.randomUUID(), role: "user", content: q }],
+                     forwardedProps: { action: "chat" } }));
+  });
+
+  fetch("/cases").then((r) => r.json()).then((ids) => {
+    for (const id of ids) {
+      const opt = document.createElement("option");
+      opt.value = id; opt.textContent = id; $("caseSelect").appendChild(opt);
+    }
+    const params = new URLSearchParams(location.search);
+    if (params.get("case")) $("caseSelect").value = params.get("case");
+  });
+})();
+</script>
+</body>
+</html>
